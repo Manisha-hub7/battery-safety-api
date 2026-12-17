@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Run tests
+        run: pytest -v
+
+  docker:
+    name: Build and smoke-test Docker image
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t battery-safety-api .
+
+      - name: Start container
+        run: docker run -d -p 8000:8000 --name api battery-safety-api
+
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8000/health && break
+            sleep 1
+          done
+          echo
+          curl -sf http://localhost:8000/health | grep '"model_loaded":true'
+          curl -sf -X POST http://localhost:8000/predict \
+            -H "Content-Type: application/json" \
+            -d '{"voltage_v":3.3,"current_a":5,"temperature_c":92,"ambient_temp_c":30,"temp_rise_rate_c_per_min":6,"internal_resistance_mohm":70,"gas_ppm":300}' \
+            | tee /dev/stderr | grep '"safety_level":"CRITICAL"'
+
+      - name: Show container logs on failure
+        if: failure()
+        run: docker logs api
